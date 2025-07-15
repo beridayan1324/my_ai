@@ -6,6 +6,7 @@ from flask import (
     redirect, url_for, g, abort
 )
 import openai
+from werkzeug.security import generate_password_hash, check_password_hash
 
 # === CONFIG ===
 API_KEY = os.getenv("OPENAI_API_KEY")
@@ -37,6 +38,18 @@ def close_connection(exception):
 def init_db():
     with app.app_context():
         db = get_db()
+        
+        # Create users table
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        
+        # Create memory table
         db.execute("""
             CREATE TABLE IF NOT EXISTS memory (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -46,9 +59,42 @@ def init_db():
                 type TEXT NOT NULL
             )
         """)
+        
+        # Create default admin user if it doesn't exist
+        cur = db.execute("SELECT username FROM users WHERE username = ?", ("admin",))
+        if not cur.fetchone():
+            password_hash = generate_password_hash("admin123")
+            db.execute("INSERT INTO users (username, password_hash) VALUES (?, ?)", 
+                      ("admin", password_hash))
+            print("Default admin user created: username='admin', password='admin123'")
+        
         db.commit()
 
 init_db()
+
+# === USER AUTHENTICATION ===
+
+def authenticate_user(username, password):
+    """Authenticate user with username and password"""
+    db = get_db()
+    cur = db.execute("SELECT username, password_hash FROM users WHERE username = ?", (username,))
+    user = cur.fetchone()
+    
+    if user and check_password_hash(user['password_hash'], password):
+        return user['username']
+    return None
+
+def create_user(username, password):
+    """Create a new user"""
+    db = get_db()
+    try:
+        password_hash = generate_password_hash(password)
+        db.execute("INSERT INTO users (username, password_hash) VALUES (?, ?)", 
+                   (username, password_hash))
+        db.commit()
+        return True
+    except sqlite3.IntegrityError:
+        return False  # Username already exists
 
 # === HELPERS ===
 
@@ -126,8 +172,8 @@ Response:"""
 
 @app.before_request
 def require_login():
-    # Allow login and logout routes without login
-    if request.endpoint in ['login', 'logout', 'static']:
+    # Allow login, register and logout routes without login
+    if request.endpoint in ['login', 'register', 'logout', 'static']:
         return
     # Otherwise require login
     if 'user_id' not in session:
@@ -139,11 +185,45 @@ def require_login():
 def login():
     if request.method == "POST":
         username = request.form.get("username", "").strip()
-        if not username:
-            return render_template_string(LOGIN_HTML, error="Please enter a username.")
-        session['user_id'] = username
-        return redirect(url_for('index'))
+        password = request.form.get("password", "").strip()
+        
+        if not username or not password:
+            return render_template_string(LOGIN_HTML, error="Please enter both username and password.")
+        
+        authenticated_user = authenticate_user(username, password)
+        if authenticated_user:
+            session['user_id'] = authenticated_user
+            return redirect(url_for('index'))
+        else:
+            return render_template_string(LOGIN_HTML, error="Invalid username or password.")
+    
     return render_template_string(LOGIN_HTML, error=None)
+
+@app.route('/register', methods=['GET', 'POST'])
+def register():
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "").strip()
+        confirm_password = request.form.get("confirm_password", "").strip()
+        
+        if not username or not password or not confirm_password:
+            return render_template_string(REGISTER_HTML, error="Please fill in all fields.")
+        
+        if len(username) < 3:
+            return render_template_string(REGISTER_HTML, error="Username must be at least 3 characters long.")
+        
+        if len(password) < 6:
+            return render_template_string(REGISTER_HTML, error="Password must be at least 6 characters long.")
+        
+        if password != confirm_password:
+            return render_template_string(REGISTER_HTML, error="Passwords do not match.")
+        
+        if create_user(username, password):
+            return render_template_string(REGISTER_HTML, success="Account created successfully! You can now log in.")
+        else:
+            return render_template_string(REGISTER_HTML, error="Username already exists.")
+    
+    return render_template_string(REGISTER_HTML, error=None)
 
 @app.route('/logout')
 def logout():
@@ -229,18 +309,24 @@ LOGIN_HTML = """
       justify-content: center;
       align-items: center;
       height: 100vh;
+      margin: 0;
     }
-    form {
+    .login-container {
       background: white;
-      padding: 20px 30px;
+      padding: 30px;
       border-radius: 8px;
       box-shadow: 0 2px 6px rgba(0,0,0,0.15);
-      width: 300px;
+      width: 350px;
+    }
+    h2 {
+      text-align: center;
+      color: #333;
+      margin-bottom: 30px;
     }
     input {
       width: 100%;
-      padding: 10px;
-      margin: 10px 0 20px 0;
+      padding: 12px;
+      margin: 10px 0;
       border: 1px solid #ddd;
       border-radius: 4px;
       font-size: 16px;
@@ -255,26 +341,189 @@ LOGIN_HTML = """
       border-radius: 4px;
       font-size: 16px;
       cursor: pointer;
+      margin: 10px 0;
     }
     button:hover {
       background: #0056b3;
     }
     .error {
-      color: red;
-      margin-bottom: 10px;
+      color: #dc3545;
+      margin-bottom: 15px;
       text-align: center;
+      padding: 10px;
+      background: #f8d7da;
+      border: 1px solid #f5c6cb;
+      border-radius: 4px;
+    }
+    .register-link {
+      text-align: center;
+      margin-top: 20px;
+    }
+    .register-link a {
+      color: #007bff;
+      text-decoration: none;
+    }
+    .register-link a:hover {
+      text-decoration: underline;
+    }
+    .default-creds {
+      background: #d1ecf1;
+      border: 1px solid #bee5eb;
+      color: #0c5460;
+      padding: 10px;
+      border-radius: 4px;
+      font-size: 14px;
+      margin-bottom: 20px;
     }
   </style>
 </head>
 <body>
-  <form method="post">
-    <h2 style="text-align:center;">Login</h2>
+  <div class="login-container">
+    <h2>🤖 Login</h2>
+    
+    <div class="default-creds">
+      <strong>Default credentials:</strong><br>
+      Username: admin<br>
+      Password: admin123
+    </div>
+    
     {% if error %}
       <div class="error">{{ error }}</div>
     {% endif %}
-    <input name="username" placeholder="Enter username" required autofocus />
-    <button type="submit">Login</button>
-  </form>
+    
+    <form method="post">
+      <input name="username" type="text" placeholder="Username" required autofocus />
+      <input name="password" type="password" placeholder="Password" required />
+      <button type="submit">Login</button>
+    </form>
+    
+    <div class="register-link">
+      Don't have an account? <a href="{{ url_for('register') }}">Register here</a>
+    </div>
+  </div>
+</body>
+</html>
+"""
+
+REGISTER_HTML = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Register - Curious AI Student</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #f5f5f5;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      margin: 0;
+    }
+    .register-container {
+      background: white;
+      padding: 30px;
+      border-radius: 8px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.15);
+      width: 350px;
+    }
+    h2 {
+      text-align: center;
+      color: #333;
+      margin-bottom: 30px;
+    }
+    input {
+      width: 100%;
+      padding: 12px;
+      margin: 10px 0;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      font-size: 16px;
+      box-sizing: border-box;
+    }
+    button {
+      width: 100%;
+      padding: 12px;
+      background: #28a745;
+      color: white;
+      border: none;
+      border-radius: 4px;
+      font-size: 16px;
+      cursor: pointer;
+      margin: 10px 0;
+    }
+    button:hover {
+      background: #218838;
+    }
+    .error {
+      color: #dc3545;
+      margin-bottom: 15px;
+      text-align: center;
+      padding: 10px;
+      background: #f8d7da;
+      border: 1px solid #f5c6cb;
+      border-radius: 4px;
+    }
+    .success {
+      color: #155724;
+      margin-bottom: 15px;
+      text-align: center;
+      padding: 10px;
+      background: #d4edda;
+      border: 1px solid #c3e6cb;
+      border-radius: 4px;
+    }
+    .login-link {
+      text-align: center;
+      margin-top: 20px;
+    }
+    .login-link a {
+      color: #007bff;
+      text-decoration: none;
+    }
+    .login-link a:hover {
+      text-decoration: underline;
+    }
+    .requirements {
+      font-size: 14px;
+      color: #6c757d;
+      margin-bottom: 20px;
+      padding: 10px;
+      background: #f8f9fa;
+      border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="register-container">
+    <h2>📝 Register</h2>
+    
+    <div class="requirements">
+      <strong>Requirements:</strong><br>
+      • Username: at least 3 characters<br>
+      • Password: at least 6 characters
+    </div>
+    
+    {% if error %}
+      <div class="error">{{ error }}</div>
+    {% endif %}
+    
+    {% if success %}
+      <div class="success">{{ success }}</div>
+    {% endif %}
+    
+    <form method="post">
+      <input name="username" type="text" placeholder="Username" required autofocus />
+      <input name="password" type="password" placeholder="Password" required />
+      <input name="confirm_password" type="password" placeholder="Confirm Password" required />
+      <button type="submit">Register</button>
+    </form>
+    
+    <div class="login-link">
+      Already have an account? <a href="{{ url_for('login') }}">Login here</a>
+    </div>
+  </div>
 </body>
 </html>
 """
