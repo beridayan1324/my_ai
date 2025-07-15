@@ -1,33 +1,90 @@
 import os
 import json
-from flask import Flask, request, jsonify, render_template_string
-import openai  # ✅ Correct usage for PythonAnywhere
+import sqlite3
+from flask import (
+    Flask, request, jsonify, render_template_string, session,
+    redirect, url_for, g, abort
+)
+import openai
 
-api_key = os.getenv("OPENAI_API_KEY")
-if not api_key:
+# === CONFIG ===
+API_KEY = os.getenv("OPENAI_API_KEY")
+if not API_KEY:
     raise RuntimeError("OPENAI_API_KEY environment variable not set")
+openai.api_key = API_KEY
 
-openai.api_key = api_key
+DATABASE = "app.db"
+SECRET_KEY = os.getenv("FLASK_SECRET_KEY", "supersecretkey123")  # Change this for production
+
 app = Flask(__name__)
+app.secret_key = SECRET_KEY
 
-MEMORY_FILE = "memory.json"
+# === DATABASE SETUP ===
 
-def load_memory():
-    if not os.path.exists(MEMORY_FILE):
-        return []
-    with open(MEMORY_FILE, "r", encoding="utf-8") as f:
-        try:
-            return json.load(f)
-        except json.JSONDecodeError:
-            return []
+def get_db():
+    db = getattr(g, "_database", None)
+    if db is None:
+        db = g._database = sqlite3.connect(DATABASE)
+        db.row_factory = sqlite3.Row
+    return db
 
-def save_memory(mem):
-    with open(MEMORY_FILE, "w", encoding="utf-8") as f:
-        json.dump(mem, f, indent=2, ensure_ascii=False)
+@app.teardown_appcontext
+def close_connection(exception):
+    db = getattr(g, "_database", None)
+    if db is not None:
+        db.close()
 
-memory = load_memory()
+def init_db():
+    with app.app_context():
+        db = get_db()
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS memory (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL,
+                concept TEXT NOT NULL,
+                explanation TEXT NOT NULL,
+                type TEXT NOT NULL
+            )
+        """)
+        db.commit()
 
-def build_prompt(question):
+init_db()
+
+# === HELPERS ===
+
+def get_current_user():
+    user_id = session.get('user_id')
+    if not user_id:
+        abort(401, "Not logged in")
+    return user_id
+
+def load_memory(user_id):
+    db = get_db()
+    cur = db.execute("SELECT concept, explanation, type FROM memory WHERE user_id = ?", (user_id,))
+    return [dict(row) for row in cur.fetchall()]
+
+def save_memory_item(user_id, concept, explanation, item_type):
+    db = get_db()
+    cur = db.execute("SELECT id FROM memory WHERE user_id = ? AND LOWER(concept) = LOWER(?)", (user_id, concept))
+    row = cur.fetchone()
+    if row:
+        db.execute("UPDATE memory SET explanation = ?, type = ? WHERE id = ?", (explanation, item_type, row["id"]))
+    else:
+        db.execute("INSERT INTO memory (user_id, concept, explanation, type) VALUES (?, ?, ?, ?)",
+                   (user_id, concept, explanation, item_type))
+    db.commit()
+
+def delete_memory_item(user_id, concept):
+    db = get_db()
+    db.execute("DELETE FROM memory WHERE user_id = ? AND LOWER(concept) = LOWER(?)", (user_id, concept))
+    db.commit()
+
+def clear_memory(user_id):
+    db = get_db()
+    db.execute("DELETE FROM memory WHERE user_id = ?", (user_id,))
+    db.commit()
+
+def build_prompt_with_memory(question, memory):
     memory_text = "\n".join([f"- {m['concept']}: {m['explanation']}" for m in memory])
     if not memory_text:
         memory_text = "Nothing yet - I'm a blank slate!"
@@ -65,9 +122,164 @@ Question: {question}
 Response:"""
     return prompt.strip()
 
+# === ROUTE PROTECTION ===
+
+@app.before_request
+def require_login():
+    # Allow login and logout routes without login
+    if request.endpoint in ['login', 'logout', 'static']:
+        return
+    # Otherwise require login
+    if 'user_id' not in session:
+        return redirect(url_for('login'))
+
+# === ROUTES ===
+
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        if not username:
+            return render_template_string(LOGIN_HTML, error="Please enter a username.")
+        session['user_id'] = username
+        return redirect(url_for('index'))
+    return render_template_string(LOGIN_HTML, error=None)
+
+@app.route('/logout')
+def logout():
+    session.pop('user_id', None)
+    return redirect(url_for('login'))
+
 @app.route('/')
 def index():
-    return render_template_string("""
+    user_id = get_current_user()  # Will abort if not logged in
+    return render_template_string(MAIN_HTML)
+
+@app.route('/teach', methods=['POST'])
+def teach():
+    user_id = get_current_user()
+    data = request.json
+    concept = data.get("concept")
+    explanation = data.get("explanation")
+    item_type = data.get("type", "concept")
+
+    if not concept or not explanation:
+        return jsonify({"error": "Missing concept or explanation"}), 400
+
+    save_memory_item(user_id, concept, explanation, item_type)
+    return jsonify({"message": f"Learned new {item_type} '{concept}'"}), 200
+
+@app.route('/ask', methods=['POST'])
+def ask():
+    user_id = get_current_user()
+    data = request.json
+    question = data.get("question")
+    if not question:
+        return jsonify({"error": "Missing question"}), 400
+
+    memory = load_memory(user_id)
+    prompt = build_prompt_with_memory(question, memory)
+
+    try:
+        response = openai.ChatCompletion.create(
+            model="gpt-3.5-turbo",
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=200,
+            temperature=0.3
+        )
+        answer = response.choices[0].message.content.strip()
+        return jsonify({"answer": answer}), 200
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/memory', methods=['GET'])
+def get_memory():
+    user_id = get_current_user()
+    mem = load_memory(user_id)
+    return jsonify({"memory": mem}), 200
+
+@app.route('/delete', methods=['POST'])
+def delete_item():
+    user_id = get_current_user()
+    data = request.json
+    concept = data.get("concept")
+    if not concept:
+        return jsonify({"error": "Missing concept name"}), 400
+    delete_memory_item(user_id, concept)
+    return jsonify({"success": True, "message": f"Deleted {concept}"}), 200
+
+@app.route('/clear', methods=['POST'])
+def clear_memory_route():
+    user_id = get_current_user()
+    clear_memory(user_id)
+    return jsonify({"message": "Memory cleared successfully"}), 200
+
+# === HTML TEMPLATES ===
+LOGIN_HTML = """ 
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Login - Curious AI Student</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #f5f5f5;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+    }
+    form {
+      background: white;
+      padding: 20px 30px;
+      border-radius: 8px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.15);
+      width: 300px;
+    }
+    input {
+      width: 100%;
+      padding: 10px;
+      margin: 10px 0 20px 0;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      font-size: 16px;
+      box-sizing: border-box;
+    }
+    button {
+      width: 100%;
+      padding: 12px;
+      background: #007bff;
+      color: white;
+      border: none;
+      border-radius: 4px;
+      font-size: 16px;
+      cursor: pointer;
+    }
+    button:hover {
+      background: #0056b3;
+    }
+    .error {
+      color: red;
+      margin-bottom: 10px;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <form method="post">
+    <h2 style="text-align:center;">Login</h2>
+    {% if error %}
+      <div class="error">{{ error }}</div>
+    {% endif %}
+    <input name="username" placeholder="Enter username" required autofocus />
+    <button type="submit">Login</button>
+  </form>
+</body>
+</html>
+"""
+
+MAIN_HTML = """
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -202,9 +414,26 @@ def index():
     .fact-type {
       background: #28a745;
     }
+    nav {
+      text-align: right;
+      margin-bottom: 10px;
+    }
+    nav a {
+      text-decoration: none;
+      color: #007bff;
+      font-weight: bold;
+      margin-left: 15px;
+    }
+    nav a:hover {
+      color: #0056b3;
+    }
   </style>
 </head>
 <body>
+  <nav>
+    Logged in as: <strong>{{ session['user_id'] }}</strong>
+    <a href="{{ url_for('logout') }}">Logout</a>
+  </nav>
   <h1>🤖 Curious AI Student</h1>
   <p style="text-align: center; color: #6c757d;">An AI that asks questions when it doesn't know something!</p>
 
@@ -352,82 +581,11 @@ def index():
       }
     }
 
-    // Load memory on page load
     window.onload = loadMemory;
   </script>
 </body>
 </html>
-    """)
-@app.route('/teach', methods=['POST'])
-def teach():
-    global memory
-    data = request.json
-    concept = data.get("concept")
-    explanation = data.get("explanation")
-    item_type = data.get("type", "concept")
-
-    if not concept or not explanation:
-        return jsonify({"error": "Missing concept or explanation"}), 400
-
-    for i, item in enumerate(memory):
-        if item["concept"].lower() == concept.lower():
-            memory[i]["explanation"] = explanation
-            memory[i]["type"] = item_type
-            save_memory(memory)
-            return jsonify({"message": f"Updated {item_type} '{concept}'"}), 200
-
-    memory.append({"concept": concept, "explanation": explanation, "type": item_type})
-    save_memory(memory)
-    return jsonify({"message": f"Learned new {item_type} '{concept}'"}), 200
-
-@app.route('/ask', methods=['POST'])
-def ask():
-    data = request.json
-    question = data.get("question")
-    if not question:
-        return jsonify({"error": "Missing question"}), 400
-
-    prompt = build_prompt(question)
-
-    try:
-        response = openai.ChatCompletion.create(  # ✅ Classic OpenAI usage
-            model="gpt-3.5-turbo",
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=200,
-            temperature=0.3
-        )
-        answer = response.choices[0].message.content.strip()
-        return jsonify({"answer": answer}), 200
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-@app.route('/memory', methods=['GET'])
-def get_memory():
-    return jsonify({"memory": memory}), 200
-
-@app.route('/delete', methods=['POST'])
-def delete_item():
-    global memory
-    data = request.json
-    concept = data.get("concept")
-
-    if not concept:
-        return jsonify({"error": "Missing concept name"}), 400
-
-    for i, item in enumerate(memory):
-        if item["concept"].lower() == concept.lower():
-            deleted_item = memory.pop(i)
-            save_memory(memory)
-            return jsonify({"success": True, "message": f"Deleted {deleted_item['concept']}"}), 200
-
-    return jsonify({"error": f"Item '{concept}' not found"}), 404
-
-@app.route('/clear', methods=['POST'])
-def clear_memory():
-    global memory
-    memory = []
-    save_memory(memory)
-    return jsonify({"message": "Memory cleared successfully"}), 200
+"""
 
 if __name__ == '__main__':
     app.run(debug=True)
