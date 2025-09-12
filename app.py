@@ -3,7 +3,6 @@ import json
 from flask import Flask, request, jsonify, render_template_string
 from openai import OpenAI
 
-#API_KEY = ""  # Put your real API key here
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 app = Flask(__name__)
