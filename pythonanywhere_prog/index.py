@@ -1,6 +1,7 @@
 import os
 import json
 import sqlite3
+import secrets
 from flask import (
     Flask, request, jsonify, render_template_string, session,
     redirect, url_for, g, abort
@@ -15,7 +16,11 @@ if not API_KEY:
 openai.api_key = API_KEY
 
 DATABASE = "app.db"
-SECRET_KEY = os.getenv("FLASK_SECRET_KEY", "supersecretkey123")  # Change this for production
+
+# SECRET_KEY must be set via environment variable; no insecure fallback
+SECRET_KEY = os.getenv("FLASK_SECRET_KEY")
+if not SECRET_KEY:
+    raise RuntimeError("FLASK_SECRET_KEY environment variable not set")
 
 app = Flask(__name__)
 app.secret_key = SECRET_KEY
@@ -60,13 +65,8 @@ def init_db():
             )
         """)
         
-        # Create default admin user if it doesn't exist
-        cur = db.execute("SELECT username FROM users WHERE username = ?", ("admin",))
-        if not cur.fetchone():
-            password_hash = generate_password_hash("admin123")
-            db.execute("INSERT INTO users (username, password_hash) VALUES (?, ?)", 
-                      ("admin", password_hash))
-            print("Default admin user created: username='admin', password='admin123'")
+        # Do NOT create a default admin user with a hardcoded password.
+        # Administrators should be created via a secure out-of-band process.
         
         db.commit()
 
@@ -212,8 +212,9 @@ def register():
         if len(username) < 3:
             return render_template_string(REGISTER_HTML, error="Username must be at least 3 characters long.")
         
-        if len(password) < 6:
-            return render_template_string(REGISTER_HTML, error="Password must be at least 6 characters long.")
+        # Enforce a strong minimum password length of 12 characters
+        if len(password) < 12:
+            return render_template_string(REGISTER_HTML, error="Password must be at least 12 characters long.")
         
         if password != confirm_password:
             return render_template_string(REGISTER_HTML, error="Passwords do not match.")
@@ -351,55 +352,19 @@ LOGIN_HTML = """
       margin-bottom: 15px;
       text-align: center;
       padding: 10px;
-      background: #f8d7da;
-      border: 1px solid #f5c6cb;
-      border-radius: 4px;
-    }
-    .register-link {
-      text-align: center;
-      margin-top: 20px;
-    }
-    .register-link a {
-      color: #007bff;
-      text-decoration: none;
-    }
-    .register-link a:hover {
-      text-decoration: underline;
-    }
-    .default-creds {
-      background: #d1ecf1;
-      border: 1px solid #bee5eb;
-      color: #0c5460;
-      padding: 10px;
-      border-radius: 4px;
-      font-size: 14px;
-      margin-bottom: 20px;
     }
   </style>
 </head>
 <body>
   <div class="login-container">
-    <h2>🤖 Login</h2>
-    
-    <div class="default-creds">
-      <strong>Default credentials:</strong><br>
-      Username: admin<br>
-      Password: admin123
-    </div>
-    
-    {% if error %}
-      <div class="error">{{ error }}</div>
-    {% endif %}
-    
-    <form method="post">
-      <input name="username" type="text" placeholder="Username" required autofocus />
-      <input name="password" type="password" placeholder="Password" required />
+    <h2>🤖 Curious AI Student</h2>
+    {% if error %}<div class="error">{{ error }}</div>{% endif %}
+    <form method="POST">
+      <input type="text" name="username" placeholder="Username" required />
+      <input type="password" name="password" placeholder="Password" required />
       <button type="submit">Login</button>
     </form>
-    
-    <div class="register-link">
-      Don't have an account? <a href="{{ url_for('register') }}">Register here</a>
-    </div>
+    <p style="text-align:center"><a href="/register">Create an account</a></p>
   </div>
 </body>
 </html>
@@ -428,11 +393,7 @@ REGISTER_HTML = """
       box-shadow: 0 2px 6px rgba(0,0,0,0.15);
       width: 350px;
     }
-    h2 {
-      text-align: center;
-      color: #333;
-      margin-bottom: 30px;
-    }
+    h2 { text-align: center; color: #333; margin-bottom: 30px; }
     input {
       width: 100%;
       padding: 12px;
@@ -453,76 +414,23 @@ REGISTER_HTML = """
       cursor: pointer;
       margin: 10px 0;
     }
-    button:hover {
-      background: #218838;
-    }
-    .error {
-      color: #dc3545;
-      margin-bottom: 15px;
-      text-align: center;
-      padding: 10px;
-      background: #f8d7da;
-      border: 1px solid #f5c6cb;
-      border-radius: 4px;
-    }
-    .success {
-      color: #155724;
-      margin-bottom: 15px;
-      text-align: center;
-      padding: 10px;
-      background: #d4edda;
-      border: 1px solid #c3e6cb;
-      border-radius: 4px;
-    }
-    .login-link {
-      text-align: center;
-      margin-top: 20px;
-    }
-    .login-link a {
-      color: #007bff;
-      text-decoration: none;
-    }
-    .login-link a:hover {
-      text-decoration: underline;
-    }
-    .requirements {
-      font-size: 14px;
-      color: #6c757d;
-      margin-bottom: 20px;
-      padding: 10px;
-      background: #f8f9fa;
-      border-radius: 4px;
-    }
+    button:hover { background: #218838; }
+    .error { color: #dc3545; margin-bottom: 15px; text-align: center; padding: 10px; }
+    .success { color: #155724; background: #d4edda; margin-bottom: 15px; text-align: center; padding: 10px; border-radius: 4px; }
   </style>
 </head>
 <body>
   <div class="register-container">
-    <h2>📝 Register</h2>
-    
-    <div class="requirements">
-      <strong>Requirements:</strong><br>
-      • Username: at least 3 characters<br>
-      • Password: at least 6 characters
-    </div>
-    
-    {% if error %}
-      <div class="error">{{ error }}</div>
-    {% endif %}
-    
-    {% if success %}
-      <div class="success">{{ success }}</div>
-    {% endif %}
-    
-    <form method="post">
-      <input name="username" type="text" placeholder="Username" required autofocus />
-      <input name="password" type="password" placeholder="Password" required />
-      <input name="confirm_password" type="password" placeholder="Confirm Password" required />
+    <h2>🤖 Create Account</h2>
+    {% if error %}<div class="error">{{ error }}</div>{% endif %}
+    {% if success %}<div class="success">{{ success }}</div>{% endif %}
+    <form method="POST">
+      <input type="text" name="username" placeholder="Username (min 3 chars)" required />
+      <input type="password" name="password" placeholder="Password (min 12 chars)" required />
+      <input type="password" name="confirm_password" placeholder="Confirm Password" required />
       <button type="submit">Register</button>
     </form>
-    
-    <div class="login-link">
-      Already have an account? <a href="{{ url_for('login') }}">Login here</a>
-    </div>
+    <p style="text-align:center"><a href="/login">Already have an account? Login</a></p>
   </div>
 </body>
 </html>
@@ -535,176 +443,31 @@ MAIN_HTML = """
   <meta charset="UTF-8" />
   <title>Curious AI Student</title>
   <style>
-    body {
-      font-family: Arial, sans-serif;
-      max-width: 900px;
-      margin: 20px auto;
-      padding: 20px;
-      background-color: #f5f5f5;
-    }
-    .container {
-      background: white;
-      padding: 20px;
-      border-radius: 8px;
-      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-      margin-bottom: 20px;
-    }
-    .teach-container {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 20px;
-    }
-    .teach-section {
-      background: #f8f9fa;
-      padding: 15px;
-      border-radius: 6px;
-      border-left: 4px solid #007bff;
-    }
-    .fact-section {
-      border-left-color: #28a745;
-    }
-    textarea, input {
-      width: 100%;
-      padding: 10px;
-      margin: 8px 0;
-      border: 1px solid #ddd;
-      border-radius: 4px;
-      font-size: 14px;
-      box-sizing: border-box;
-    }
-    button {
-      padding: 12px 20px;
-      margin: 10px 5px 10px 0;
-      background-color: #007bff;
-      color: white;
-      border: none;
-      border-radius: 4px;
-      cursor: pointer;
-    }
+    body { font-family: Arial, sans-serif; max-width: 900px; margin: 20px auto; padding: 20px; background-color: #f5f5f5; }
+    .container { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); margin-bottom: 20px; }
+    textarea, input { width: 100%; padding: 10px; margin: 8px 0; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; box-sizing: border-box; }
+    button { padding: 12px 20px; margin: 10px 5px 10px 0; background-color: #007bff; color: white; border: none; border-radius: 4px; cursor: pointer; }
     button:hover { background-color: #0056b3; }
-    .fact-btn {
-      background-color: #28a745;
-    }
-    .fact-btn:hover {
-      background-color: #218838;
-    }
-    .delete-btn {
-      background-color: #dc3545;
-      padding: 6px 12px;
-      font-size: 12px;
-      margin: 5px;
-      float: right;
-    }
-    .delete-btn:hover { background-color: #c82333; }
-    #answer {
-      background: #e9ecef;
-      padding: 15px;
-      min-height: 50px;
-      white-space: pre-wrap;
-      border-radius: 4px;
-      border-left: 4px solid #007bff;
-    }
-    #memory {
-      background: #f8f9fa;
-      padding: 15px;
-      border-radius: 4px;
-      border-left: 4px solid #28a745;
-    }
-    .memory-item {
-      margin: 5px 0;
-      padding: 8px;
-      background: white;
-      border-radius: 4px;
-      border: 1px solid #dee2e6;
-      position: relative;
-    }
-    .concept {
-      font-weight: bold;
-      color: #007bff;
-      margin-bottom: 5px;
-    }
-    .fact {
-      font-weight: bold;
-      color: #28a745;
-      margin-bottom: 5px;
-    }
-    .explanation {
-      margin-left: 10px;
-      color: #6c757d;
-    }
+    #answer { background: #e9ecef; padding: 15px; min-height: 50px; white-space: pre-wrap; border-radius: 4px; border-left: 4px solid #007bff; }
+    #memory { background: #f8f9fa; padding: 15px; border-radius: 4px; border-left: 4px solid #28a745; }
+    .memory-item { margin: 5px 0; padding: 8px; background: white; border-radius: 4px; border: 1px solid #dee2e6; }
     h1 { color: #343a40; text-align: center; }
     h2 { color: #495057; border-bottom: 2px solid #dee2e6; padding-bottom: 5px; }
-    h3 { color: #495057; margin-top: 0; }
-    .status {
-      padding: 10px;
-      margin: 10px 0;
-      border-radius: 4px;
-      background: #d4edda;
-      color: #155724;
-      border: 1px solid #c3e6cb;
-    }
-    .memory-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 10px;
-    }
-    .item-type {
-      font-size: 12px;
-      background: #6c757d;
-      color: white;
-      padding: 2px 6px;
-      border-radius: 3px;
-      margin-right: 10px;
-    }
-    .concept-type {
-      background: #007bff;
-    }
-    .fact-type {
-      background: #28a745;
-    }
-    nav {
-      text-align: right;
-      margin-bottom: 10px;
-    }
-    nav a {
-      text-decoration: none;
-      color: #007bff;
-      font-weight: bold;
-      margin-left: 15px;
-    }
-    nav a:hover {
-      color: #0056b3;
-    }
+    .status { padding: 10px; margin: 10px 0; border-radius: 4px; background: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
+    .logout-btn { float: right; background-color: #6c757d; padding: 8px 16px; }
+    .logout-btn:hover { background-color: #545b62; }
   </style>
 </head>
 <body>
-  <nav>
-    Logged in as: <strong>{{ session['user_id'] }}</strong>
-    <a href="{{ url_for('logout') }}">Logout</a>
-  </nav>
-  <h1>🤖 Curious AI Student</h1>
-  <p style="text-align: center; color: #6c757d;">An AI that asks questions when it doesn't know something!</p>
+  <h1>🤖 Curious AI Student <a href="/logout"><button class="logout-btn">Logout</button></a></h1>
 
   <div class="container">
     <h2>📚 Teach the AI</h2>
-    <div class="teach-container">
-      <div class="teach-section">
-        <h3>💡 Concepts</h3>
-        <input id="concept" placeholder="Concept (e.g., 'photosynthesis', 'gravity', 'democracy')" />
-        <textarea id="conceptExplanation" placeholder="Detailed explanation of the concept..." rows="4"></textarea>
-        <button onclick="teachConcept()">Teach Concept</button>
-        <div id="conceptResult"></div>
-      </div>
-
-      <div class="teach-section fact-section">
-        <h3>📋 Facts</h3>
-        <input id="factName" placeholder="Fact name (e.g., 'Paris capital', 'Earth age', 'water formula')" />
-        <textarea id="factContent" placeholder="Simple fact or statement..." rows="4"></textarea>
-        <button class="fact-btn" onclick="teachFact()">Add Fact</button>
-        <div id="factResult"></div>
-      </div>
-    </div>
+    <input id="concept" placeholder="Concept name" />
+    <textarea id="explanation" placeholder="Explanation..." rows="3"></textarea>
+    <button onclick="teachConcept()">Teach Concept</button>
+    <button onclick="teachFact()" style="background:#28a745">Add Fact</button>
+    <div id="teachResult"></div>
   </div>
 
   <div class="container">
@@ -715,67 +478,38 @@ MAIN_HTML = """
   </div>
 
   <div class="container">
-    <div class="memory-header">
-      <h2>🧠 AI's Memory</h2>
-      <div>
-        <button onclick="loadMemory()">Refresh Memory</button>
-        <button onclick="clearMemory()" style="background-color: #dc3545;">Clear All Memory</button>
-      </div>
-    </div>
+    <h2>🧠 AI's Memory</h2>
+    <button onclick="loadMemory()">Refresh</button>
+    <button onclick="clearMemory()" style="background:#dc3545">Clear All</button>
     <div id="memory"></div>
   </div>
 
   <script>
     async function teachConcept() {
       const concept = document.getElementById('concept').value.trim();
-      const explanation = document.getElementById('conceptExplanation').value.trim();
-      if (!concept || !explanation) {
-        alert("Please enter both concept and explanation.");
-        return;
-      }
-      const res = await fetch('/teach', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({concept, explanation, type: 'concept'})
-      });
+      const explanation = document.getElementById('explanation').value.trim();
+      if (!concept || !explanation) { alert('Please enter both concept and explanation.'); return; }
+      const res = await fetch('/teach', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({concept, explanation, type: 'concept'}) });
       const data = await res.json();
-      document.getElementById('conceptResult').innerHTML = `<div class="status">${data.message || data.error}</div>`;
-      document.getElementById('concept').value = '';
-      document.getElementById('conceptExplanation').value = '';
+      document.getElementById('teachResult').innerHTML = `<div class="status">${data.message || data.error}</div>`;
       loadMemory();
     }
 
     async function teachFact() {
-      const concept = document.getElementById('factName').value.trim();
-      const explanation = document.getElementById('factContent').value.trim();
-      if (!concept || !explanation) {
-        alert("Please enter both fact name and content.");
-        return;
-      }
-      const res = await fetch('/teach', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({concept, explanation, type: 'fact'})
-      });
+      const concept = document.getElementById('concept').value.trim();
+      const explanation = document.getElementById('explanation').value.trim();
+      if (!concept || !explanation) { alert('Please enter both fact name and content.'); return; }
+      const res = await fetch('/teach', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({concept, explanation, type: 'fact'}) });
       const data = await res.json();
-      document.getElementById('factResult').innerHTML = `<div class="status">${data.message || data.error}</div>`;
-      document.getElementById('factName').value = '';
-      document.getElementById('factContent').value = '';
+      document.getElementById('teachResult').innerHTML = `<div class="status">${data.message || data.error}</div>`;
       loadMemory();
     }
 
     async function ask() {
       const question = document.getElementById('question').value.trim();
-      if (!question) {
-        alert("Please enter a question.");
-        return;
-      }
-      document.getElementById('answer').innerText = "🤔 Thinking...";
-      const res = await fetch('/ask', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({question})
-      });
+      if (!question) { alert('Please enter a question.'); return; }
+      document.getElementById('answer').innerText = '🤔 Thinking...';
+      const res = await fetch('/ask', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question}) });
       const data = await res.json();
       document.getElementById('answer').innerText = data.answer || data.error;
     }
@@ -783,47 +517,30 @@ MAIN_HTML = """
     async function loadMemory() {
       const res = await fetch('/memory');
       const data = await res.json();
-      const memoryDiv = document.getElementById('memory');
-      if (data.memory.length === 0) {
-        memoryDiv.innerHTML = '<p style="color: #6c757d; font-style: italic;">No concepts or facts learned yet.</p>';
+      const memDiv = document.getElementById('memory');
+      if (!data.memory || data.memory.length === 0) {
+        memDiv.innerHTML = '<p style="color:#6c757d;font-style:italic">No concepts learned yet.</p>';
       } else {
-        memoryDiv.innerHTML = data.memory.map(item => {
-          const itemType = item.type || 'concept';
-          const typeClass = itemType === 'fact' ? 'fact' : 'concept';
-          const typeLabel = itemType === 'fact' ? 'FACT' : 'CONCEPT';
-          const typeLabelClass = itemType === 'fact' ? 'fact-type' : 'concept-type';
-
-          return `<div class="memory-item">
-            <div class="${typeClass}">
-              <span class="item-type ${typeLabelClass}">${typeLabel}</span>
-              ${item.concept}
-              <button class="delete-btn" onclick="deleteItem('${item.concept}')">🗑️ Delete</button>
-            </div>
-            <div class="explanation">${item.explanation}</div>
-          </div>`;
+        memDiv.innerHTML = data.memory.map(item => {
+          const safeConceptDisplay = item.concept.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+          const safeExplanation = item.explanation.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+          return `<div class="memory-item"><strong>${safeConceptDisplay}</strong>: ${safeExplanation} <button onclick="deleteItem(${JSON.stringify(item.concept)})" style="background:#dc3545;padding:4px 8px;font-size:12px">Delete</button></div>`;
         }).join('');
       }
     }
 
     async function deleteItem(concept) {
-      if (confirm(`Are you sure you want to delete "${concept}"?`)) {
-        const res = await fetch('/delete', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({concept})
-        });
+      if (confirm(`Delete "${concept}"?`)) {
+        const res = await fetch('/delete', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({concept}) });
         const data = await res.json();
-        if (data.success) {
-          loadMemory();
-        } else {
-          alert(data.error || 'Failed to delete item');
-        }
+        if (data.success) loadMemory();
+        else alert(data.error || 'Failed to delete');
       }
     }
 
     async function clearMemory() {
-      if (confirm("Are you sure you want to clear all the AI's memory?")) {
-        const res = await fetch('/clear', {method: 'POST'});
+      if (confirm('Clear all memory?')) {
+        const res = await fetch('/clear', { method: 'POST' });
         const data = await res.json();
         alert(data.message);
         loadMemory();
@@ -835,6 +552,3 @@ MAIN_HTML = """
 </body>
 </html>
 """
-
-if __name__ == '__main__':
-    app.run(debug=True)

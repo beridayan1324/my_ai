@@ -1,6 +1,7 @@
 import os
 import json
-from flask import Flask, request, jsonify, render_template_string
+from flask import Flask, request, jsonify
+from flask import render_template_string
 from openai import OpenAI
 
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
@@ -9,64 +10,7 @@ app = Flask(__name__)
 
 MEMORY_FILE = "memory.json"
 
-def load_memory():
-    if not os.path.exists(MEMORY_FILE):
-        return []
-    with open(MEMORY_FILE, "r", encoding="utf-8") as f:
-        try:
-            return json.load(f)
-        except json.JSONDecodeError:
-            return []
-
-def save_memory(mem):
-    with open(MEMORY_FILE, "w", encoding="utf-8") as f:
-        json.dump(mem, f, indent=2, ensure_ascii=False)
-
-memory = load_memory()
-
-def build_prompt(question):
-    memory_text = "\n".join([f"- {m['concept']}: {m['explanation']}" for m in memory])
-    if not memory_text:
-        memory_text = "Nothing yet - I'm a blank slate!"
-    
-    prompt = f"""
-You are a completely blank AI student who knows ABSOLUTELY NOTHING except what your teacher has explicitly taught you. You have no pre-existing knowledge about math, science, history, or anything else.
-
-Your COMPLETE knowledge is limited to ONLY this:
-{memory_text}
-
-CRITICAL RULES - FOLLOW THESE EXACTLY:
-1. You can ONLY use information from your memory above. Nothing else exists for you.
-2. If the question is about ANYTHING not in your memory, you must say "I don't know" and ask your teacher to explain it.
-3. You do NOT know basic math operations unless explicitly taught.
-4. You do NOT know what numbers are, what symbols mean, or how to calculate anything unless taught.
-5. You do NOT know about colors, animals, countries, people, or any common knowledge unless taught.
-6. NEVER use any outside knowledge - pretend you are a newborn AI with zero knowledge.
-7. IMPORTANT: Look carefully at your memory for related concepts. For example, if you see "adding numbers (+)" in your memory and someone asks "what is 2+2", you DO know about addition because it's in your memory.
-
-MATCHING GUIDELINES:
-- "2+2" or "what is 2+2" relates to "adding numbers (+)" or "addition"
-- "5*3" or "multiply" relates to "multiplication" 
-- "10-4" or "subtract" relates to "subtraction"
-- Look for keywords and symbols that match concepts in your memory
-
-Examples of correct responses:
-- Question: "What's 2+2?" → If you have addition in memory, use it! If not: "I don't know what addition means or how to add numbers. Can you teach me?"
-- Question: "What color is the sky?" → "I don't know what 'sky' or 'color' means. Can you explain?"
-- Question: "Who is the president?" → "I don't know what a 'president' is. Can you teach me?"
-
-Remember: You are completely ignorant of everything except what's in your memory above. But USE what's in your memory when it matches the question!
-
-Question: {question}
-
-Response:"""
-    return prompt.strip()
-
-@app.route('/')
-def index():
-    # Enhanced HTML page with better styling and memory display
-    return render_template_string("""
-<!DOCTYPE html>
+INDEX_HTML = """<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -203,14 +147,14 @@ def index():
   </style>
 </head>
 <body>
-  <h1>🤖 Curious AI Student</h1>
+  <h1>&#x1F916; Curious AI Student</h1>
   <p style="text-align: center; color: #6c757d;">An AI that asks questions when it doesn't know something!</p>
 
   <div class="container">
-    <h2>📚 Teach the AI</h2>
+    <h2>&#x1F4DA; Teach the AI</h2>
     <div class="teach-container">
       <div class="teach-section">
-        <h3>💡 Concepts</h3>
+        <h3>&#x1F4A1; Concepts</h3>
         <input id="concept" placeholder="Concept (e.g., 'photosynthesis', 'gravity', 'democracy')" />
         <textarea id="conceptExplanation" placeholder="Detailed explanation of the concept..." rows="4"></textarea>
         <button onclick="teachConcept()">Teach Concept</button>
@@ -218,7 +162,7 @@ def index():
       </div>
       
       <div class="teach-section fact-section">
-        <h3>📋 Facts</h3>
+        <h3>&#x1F4CB; Facts</h3>
         <input id="factName" placeholder="Fact name (e.g., 'Paris capital', 'Earth age', 'water formula')" />
         <textarea id="factContent" placeholder="Simple fact or statement..." rows="4"></textarea>
         <button class="fact-btn" onclick="teachFact()">Add Fact</button>
@@ -228,7 +172,7 @@ def index():
   </div>
 
   <div class="container">
-    <h2>❓ Ask the AI</h2>
+    <h2>&#x2753; Ask the AI</h2>
     <textarea id="question" placeholder="Ask your question here..." rows="3"></textarea>
     <button onclick="ask()">Ask</button>
     <div id="answer"></div>
@@ -236,7 +180,7 @@ def index():
 
   <div class="container">
     <div class="memory-header">
-      <h2>🧠 AI's Memory</h2>
+      <h2>&#x1F9E0; AI's Memory</h2>
       <div>
         <button onclick="loadMemory()">Refresh Memory</button>
         <button onclick="clearMemory()" style="background-color: #dc3545;">Clear All Memory</button>
@@ -259,7 +203,7 @@ def index():
         body: JSON.stringify({concept, explanation, type: 'concept'})
       });
       const data = await res.json();
-      document.getElementById('conceptResult').innerHTML = `<div class="status">${data.message || data.error}</div>`;
+      document.getElementById('conceptResult').innerHTML = `<div class="status">${escapeHtml(data.message || data.error)}</div>`;
       document.getElementById('concept').value = '';
       document.getElementById('conceptExplanation').value = '';
       loadMemory();
@@ -278,7 +222,7 @@ def index():
         body: JSON.stringify({concept, explanation, type: 'fact'})
       });
       const data = await res.json();
-      document.getElementById('factResult').innerHTML = `<div class="status">${data.message || data.error}</div>`;
+      document.getElementById('factResult').innerHTML = `<div class="status">${escapeHtml(data.message || data.error)}</div>`;
       document.getElementById('factName').value = '';
       document.getElementById('factContent').value = '';
       loadMemory();
@@ -290,7 +234,7 @@ def index():
         alert("Please enter a question.");
         return;
       }
-      document.getElementById('answer').innerText = "🤔 Thinking...";
+      document.getElementById('answer').innerText = "Thinking...";
       const res = await fetch('/ask', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
@@ -298,6 +242,12 @@ def index():
       });
       const data = await res.json();
       document.getElementById('answer').innerText = data.answer || data.error;
+    }
+
+    function escapeHtml(text) {
+      const div = document.createElement('div');
+      div.appendChild(document.createTextNode(text));
+      return div.innerHTML;
     }
 
     async function loadMemory() {
@@ -312,14 +262,15 @@ def index():
           const typeClass = itemType === 'fact' ? 'fact' : 'concept';
           const typeLabel = itemType === 'fact' ? 'FACT' : 'CONCEPT';
           const typeLabelClass = itemType === 'fact' ? 'fact-type' : 'concept-type';
-          
+          const safeConcept = escapeHtml(item.concept);
+          const safeExplanation = escapeHtml(item.explanation);
           return `<div class="memory-item">
             <div class="${typeClass}">
               <span class="item-type ${typeLabelClass}">${typeLabel}</span>
-              ${item.concept}
-              <button class="delete-btn" onclick="deleteItem('${item.concept}')">🗑️ Delete</button>
+              ${safeConcept}
+              <button class="delete-btn" onclick="deleteItem(${JSON.stringify(item.concept)})">Delete</button>
             </div>
-            <div class="explanation">${item.explanation}</div>
+            <div class="explanation">${safeExplanation}</div>
           </div>`;
         }).join('');
       }
@@ -350,12 +301,68 @@ def index():
       }
     }
 
-    // Load memory on page load
     window.onload = loadMemory;
   </script>
 </body>
 </html>
-    """)
+"""
+
+def load_memory():
+    if not os.path.exists(MEMORY_FILE):
+        return []
+    with open(MEMORY_FILE, "r", encoding="utf-8") as f:
+        try:
+            return json.load(f)
+        except json.JSONDecodeError:
+            return []
+
+def save_memory(mem):
+    with open(MEMORY_FILE, "w", encoding="utf-8") as f:
+        json.dump(mem, f, indent=2, ensure_ascii=False)
+
+memory = load_memory()
+
+def build_prompt(question):
+    memory_text = "\n".join([f"- {m['concept']}: {m['explanation']}" for m in memory])
+    if not memory_text:
+        memory_text = "Nothing yet - I'm a blank slate!"
+    
+    prompt = f"""
+You are a completely blank AI student who knows ABSOLUTELY NOTHING except what your teacher has explicitly taught you. You have no pre-existing knowledge about math, science, history, or anything else.
+
+Your COMPLETE knowledge is limited to ONLY this:
+{memory_text}
+
+CRITICAL RULES - FOLLOW THESE EXACTLY:
+1. You can ONLY use information from your memory above. Nothing else exists for you.
+2. If the question is about ANYTHING not in your memory, you must say "I don't know" and ask your teacher to explain it.
+3. You do NOT know basic math operations unless explicitly taught.
+4. You do NOT know what numbers are, what symbols mean, or how to calculate anything unless taught.
+5. You do NOT know about colors, animals, countries, people, or any common knowledge unless taught.
+6. NEVER use any outside knowledge - pretend you are a newborn AI with zero knowledge.
+7. IMPORTANT: Look carefully at your memory for related concepts. For example, if you see "adding numbers (+)" in your memory and someone asks "what is 2+2", you DO know about addition because it's in your memory.
+
+MATCHING GUIDELINES:
+- "2+2" or "what is 2+2" relates to "adding numbers (+)" or "addition"
+- "5*3" or "multiply" relates to "multiplication" 
+- "10-4" or "subtract" relates to "subtraction"
+- Look for keywords and symbols that match concepts in your memory
+
+Examples of correct responses:
+- Question: "What's 2+2?" → If you have addition in memory, use it! If not: "I don't know what addition means or how to add numbers. Can you teach me?"
+- Question: "What color is the sky?" → "I don't know what 'sky' or 'color' means. Can you explain?"
+- Question: "Who is the president?" → "I don't know what a 'president' is. Can you teach me?"
+
+Remember: You are completely ignorant of everything except what's in your memory above. But USE what's in your memory when it matches the question!
+
+Question: {question}
+
+Response:"""
+    return prompt.strip()
+
+@app.route('/')
+def index():
+    return render_template_string(INDEX_HTML)
 
 @app.route('/teach', methods=['POST'])
 def teach():
@@ -363,20 +370,19 @@ def teach():
     data = request.json
     concept = data.get("concept")
     explanation = data.get("explanation")
-    item_type = data.get("type", "concept")  # Default to concept if not specified
+    item_type = data.get("type", "concept")
 
     if not concept or not explanation:
         return jsonify({"error": "Missing concept or explanation"}), 400
 
-    # Check if concept already exists and update it
-    for i, item in enumerate(memory):
+    # Update existing or add new
+    for item in memory:
         if item["concept"].lower() == concept.lower():
-            memory[i]["explanation"] = explanation
-            memory[i]["type"] = item_type
+            item["explanation"] = explanation
+            item["type"] = item_type
             save_memory(memory)
             return jsonify({"message": f"Updated {item_type} '{concept}'"}), 200
 
-    # Add new concept or fact
     memory.append({"concept": concept, "explanation": explanation, "type": item_type})
     save_memory(memory)
     return jsonify({"message": f"Learned new {item_type} '{concept}'"}), 200
@@ -395,7 +401,7 @@ def ask():
             model="gpt-3.5-turbo",
             messages=[{"role": "user", "content": prompt}],
             max_tokens=200,
-            temperature=0.3  # Lower temperature for more consistent cautious behavior
+            temperature=0.3
         )
         answer = response.choices[0].message.content.strip()
         return jsonify({"answer": answer}), 200
@@ -411,26 +417,21 @@ def delete_item():
     global memory
     data = request.json
     concept = data.get("concept")
-    
     if not concept:
         return jsonify({"error": "Missing concept name"}), 400
-    
-    # Find and remove the item
-    for i, item in enumerate(memory):
-        if item["concept"].lower() == concept.lower():
-            deleted_item = memory.pop(i)
-            save_memory(memory)
-            item_type = deleted_item.get("type", "concept")
-            return jsonify({"success": True, "message": f"Deleted {item_type} '{deleted_item['concept']}'"}), 200
-    
-    return jsonify({"error": f"Item '{concept}' not found"}), 404
+    original_len = len(memory)
+    memory = [m for m in memory if m["concept"].lower() != concept.lower()]
+    if len(memory) < original_len:
+        save_memory(memory)
+        return jsonify({"success": True, "message": f"Deleted {concept}"}), 200
+    return jsonify({"success": False, "error": "Concept not found"}), 404
 
 @app.route('/clear', methods=['POST'])
-def clear_memory():
+def clear_memory_route():
     global memory
     memory = []
     save_memory(memory)
     return jsonify({"message": "Memory cleared successfully"}), 200
 
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0')
+    app.run(debug=False)
