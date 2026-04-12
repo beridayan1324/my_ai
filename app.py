@@ -1,13 +1,25 @@
 import os
 import json
-from flask import Flask, request, jsonify, render_template_string
+import secrets
+from functools import wraps
+from flask import Flask, request, jsonify, render_template_string, session
 from openai import OpenAI
 
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 app = Flask(__name__)
+app.secret_key = os.getenv("FLASK_SECRET_KEY", secrets.token_hex(32))
 
 MEMORY_FILE = "memory.json"
+
+# Input validation constants
+MAX_CONCEPT_LENGTH = 200
+MAX_EXPLANATION_LENGTH = 2000
+MAX_QUESTION_LENGTH = 1000
+MAX_MEMORY_ITEMS = 500
+
+# Simple token-based protection for mutating endpoints
+ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "")
 
 def load_memory():
     if not os.path.exists(MEMORY_FILE):
@@ -23,6 +35,17 @@ def save_memory(mem):
         json.dump(mem, f, indent=2, ensure_ascii=False)
 
 memory = load_memory()
+
+def require_admin_token(f):
+    """Decorator that requires a valid admin token for mutating operations."""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if ADMIN_TOKEN:
+            token = request.headers.get("X-Admin-Token", "")
+            if not secrets.compare_digest(token, ADMIN_TOKEN):
+                return jsonify({"error": "Unauthorized"}), 401
+        return f(*args, **kwargs)
+    return decorated
 
 def build_prompt(question):
     memory_text = "\n".join([f"- {m['concept']}: {m['explanation']}" for m in memory])
@@ -65,6 +88,8 @@ Response:"""
 @app.route('/')
 def index():
     # Enhanced HTML page with better styling and memory display
+    # NOTE: All dynamic content is rendered via fetch/JSON and inserted with
+    # textContent (not innerHTML) to prevent XSS.
     return render_template_string("""
 <!DOCTYPE html>
 <html lang="en">
@@ -154,6 +179,7 @@ def index():
       border-radius: 4px;
       border: 1px solid #dee2e6;
       position: relative;
+      overflow: hidden;
     }
     .concept { 
       font-weight: bold; 
@@ -203,24 +229,24 @@ def index():
   </style>
 </head>
 <body>
-  <h1>🤖 Curious AI Student</h1>
+  <h1>&#x1F916; Curious AI Student</h1>
   <p style="text-align: center; color: #6c757d;">An AI that asks questions when it doesn't know something!</p>
 
   <div class="container">
-    <h2>📚 Teach the AI</h2>
+    <h2>&#x1F4DA; Teach the AI</h2>
     <div class="teach-container">
       <div class="teach-section">
-        <h3>💡 Concepts</h3>
-        <input id="concept" placeholder="Concept (e.g., 'photosynthesis', 'gravity', 'democracy')" />
-        <textarea id="conceptExplanation" placeholder="Detailed explanation of the concept..." rows="4"></textarea>
+        <h3>&#x1F4A1; Concepts</h3>
+        <input id="concept" placeholder="Concept (e.g., 'photosynthesis', 'gravity', 'democracy')" maxlength="200" />
+        <textarea id="conceptExplanation" placeholder="Detailed explanation of the concept..." rows="4" maxlength="2000"></textarea>
         <button onclick="teachConcept()">Teach Concept</button>
         <div id="conceptResult"></div>
       </div>
       
       <div class="teach-section fact-section">
-        <h3>📋 Facts</h3>
-        <input id="factName" placeholder="Fact name (e.g., 'Paris capital', 'Earth age', 'water formula')" />
-        <textarea id="factContent" placeholder="Simple fact or statement..." rows="4"></textarea>
+        <h3>&#x1F4CB; Facts</h3>
+        <input id="factName" placeholder="Fact name (e.g., 'Paris capital', 'Earth age', 'water formula')" maxlength="200" />
+        <textarea id="factContent" placeholder="Simple fact or statement..." rows="4" maxlength="2000"></textarea>
         <button class="fact-btn" onclick="teachFact()">Add Fact</button>
         <div id="factResult"></div>
       </div>
@@ -228,15 +254,15 @@ def index():
   </div>
 
   <div class="container">
-    <h2>❓ Ask the AI</h2>
-    <textarea id="question" placeholder="Ask your question here..." rows="3"></textarea>
+    <h2>&#x2753; Ask the AI</h2>
+    <textarea id="question" placeholder="Ask your question here..." rows="3" maxlength="1000"></textarea>
     <button onclick="ask()">Ask</button>
     <div id="answer"></div>
   </div>
 
   <div class="container">
     <div class="memory-header">
-      <h2>🧠 AI's Memory</h2>
+      <h2>&#x1F9E0; AI's Memory</h2>
       <div>
         <button onclick="loadMemory()">Refresh Memory</button>
         <button onclick="clearMemory()" style="background-color: #dc3545;">Clear All Memory</button>
@@ -246,11 +272,25 @@ def index():
   </div>
 
   <script>
+    // Safely escape text for use as a text node
+    function escapeText(str) {
+      const div = document.createElement('div');
+      div.appendChild(document.createTextNode(String(str)));
+      return div.innerHTML;
+    }
+
+    // Store concept keys by index to avoid embedding user data in onclick attributes
+    let memoryIndex = [];
+
     async function teachConcept() {
       const concept = document.getElementById('concept').value.trim();
       const explanation = document.getElementById('conceptExplanation').value.trim();
       if (!concept || !explanation) {
         alert("Please enter both concept and explanation.");
+        return;
+      }
+      if (concept.length > 200 || explanation.length > 2000) {
+        alert("Input exceeds maximum allowed length.");
         return;
       }
       const res = await fetch('/teach', {
@@ -259,7 +299,12 @@ def index():
         body: JSON.stringify({concept, explanation, type: 'concept'})
       });
       const data = await res.json();
-      document.getElementById('conceptResult').innerHTML = `<div class="status">${data.message || data.error}</div>`;
+      const resultDiv = document.getElementById('conceptResult');
+      resultDiv.innerHTML = '';
+      const statusDiv = document.createElement('div');
+      statusDiv.className = 'status';
+      statusDiv.textContent = data.message || data.error;
+      resultDiv.appendChild(statusDiv);
       document.getElementById('concept').value = '';
       document.getElementById('conceptExplanation').value = '';
       loadMemory();
@@ -272,13 +317,22 @@ def index():
         alert("Please enter both fact name and content.");
         return;
       }
+      if (concept.length > 200 || explanation.length > 2000) {
+        alert("Input exceeds maximum allowed length.");
+        return;
+      }
       const res = await fetch('/teach', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({concept, explanation, type: 'fact'})
       });
       const data = await res.json();
-      document.getElementById('factResult').innerHTML = `<div class="status">${data.message || data.error}</div>`;
+      const resultDiv = document.getElementById('factResult');
+      resultDiv.innerHTML = '';
+      const statusDiv = document.createElement('div');
+      statusDiv.className = 'status';
+      statusDiv.textContent = data.message || data.error;
+      resultDiv.appendChild(statusDiv);
       document.getElementById('factName').value = '';
       document.getElementById('factContent').value = '';
       loadMemory();
@@ -290,43 +344,80 @@ def index():
         alert("Please enter a question.");
         return;
       }
-      document.getElementById('answer').innerText = "🤔 Thinking...";
+      if (question.length > 1000) {
+        alert("Question exceeds maximum allowed length of 1000 characters.");
+        return;
+      }
+      document.getElementById('answer').textContent = "\u{1F914} Thinking...";
       const res = await fetch('/ask', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({question})
       });
       const data = await res.json();
-      document.getElementById('answer').innerText = data.answer || data.error;
+      document.getElementById('answer').textContent = data.answer || data.error;
     }
 
     async function loadMemory() {
       const res = await fetch('/memory');
       const data = await res.json();
       const memoryDiv = document.getElementById('memory');
-      if (data.memory.length === 0) {
-        memoryDiv.innerHTML = '<p style="color: #6c757d; font-style: italic;">No concepts or facts learned yet.</p>';
+      memoryDiv.innerHTML = '';
+      memoryIndex = [];
+
+      if (!data.memory || data.memory.length === 0) {
+        const p = document.createElement('p');
+        p.style.color = '#6c757d';
+        p.style.fontStyle = 'italic';
+        p.textContent = 'No concepts or facts learned yet.';
+        memoryDiv.appendChild(p);
       } else {
-        memoryDiv.innerHTML = data.memory.map(item => {
+        data.memory.forEach((item, idx) => {
+          memoryIndex.push(item.concept);
+
           const itemType = item.type || 'concept';
           const typeClass = itemType === 'fact' ? 'fact' : 'concept';
           const typeLabel = itemType === 'fact' ? 'FACT' : 'CONCEPT';
           const typeLabelClass = itemType === 'fact' ? 'fact-type' : 'concept-type';
-          
-          return `<div class="memory-item">
-            <div class="${typeClass}">
-              <span class="item-type ${typeLabelClass}">${typeLabel}</span>
-              ${item.concept}
-              <button class="delete-btn" onclick="deleteItem('${item.concept}')">🗑️ Delete</button>
-            </div>
-            <div class="explanation">${item.explanation}</div>
-          </div>`;
-        }).join('');
+
+          // Build DOM nodes safely — no innerHTML with user data
+          const itemDiv = document.createElement('div');
+          itemDiv.className = 'memory-item';
+
+          const headerDiv = document.createElement('div');
+          headerDiv.className = typeClass;
+
+          const typeSpan = document.createElement('span');
+          typeSpan.className = 'item-type ' + typeLabelClass;
+          typeSpan.textContent = typeLabel;
+
+          const conceptText = document.createTextNode(' ' + item.concept + ' ');
+
+          const deleteBtn = document.createElement('button');
+          deleteBtn.className = 'delete-btn';
+          deleteBtn.textContent = '\u{1F5D1}\uFE0F Delete';
+          deleteBtn.dataset.idx = idx;
+          deleteBtn.addEventListener('click', function() {
+            deleteItem(memoryIndex[parseInt(this.dataset.idx, 10)]);
+          });
+
+          headerDiv.appendChild(typeSpan);
+          headerDiv.appendChild(conceptText);
+          headerDiv.appendChild(deleteBtn);
+
+          const explanationDiv = document.createElement('div');
+          explanationDiv.className = 'explanation';
+          explanationDiv.textContent = item.explanation;
+
+          itemDiv.appendChild(headerDiv);
+          itemDiv.appendChild(explanationDiv);
+          memoryDiv.appendChild(itemDiv);
+        });
       }
     }
 
     async function deleteItem(concept) {
-      if (confirm(`Are you sure you want to delete "${concept}"?`)) {
+      if (confirm('Are you sure you want to delete this item?')) {
         const res = await fetch('/delete', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
@@ -361,76 +452,101 @@ def index():
 def teach():
     global memory
     data = request.json
+    if not data:
+        return jsonify({"error": "Invalid JSON"}), 400
+
     concept = data.get("concept")
     explanation = data.get("explanation")
-    item_type = data.get("type", "concept")  # Default to concept if not specified
+    item_type = data.get("type", "concept")
 
     if not concept or not explanation:
-        return jsonify({"error": "Missing concept or explanation"}), 400
+        return jsonify({"error": "Both concept and explanation are required"}), 400
 
-    # Check if concept already exists and update it
-    for i, item in enumerate(memory):
-        if item["concept"].lower() == concept.lower():
-            memory[i]["explanation"] = explanation
-            memory[i]["type"] = item_type
-            save_memory(memory)
-            return jsonify({"message": f"Updated {item_type} '{concept}'"}), 200
+    # Input length validation
+    if not isinstance(concept, str) or not isinstance(explanation, str):
+        return jsonify({"error": "concept and explanation must be strings"}), 400
 
-    # Add new concept or fact
+    if len(concept) > MAX_CONCEPT_LENGTH:
+        return jsonify({"error": f"Concept exceeds maximum length of {MAX_CONCEPT_LENGTH} characters"}), 400
+
+    if len(explanation) > MAX_EXPLANATION_LENGTH:
+        return jsonify({"error": f"Explanation exceeds maximum length of {MAX_EXPLANATION_LENGTH} characters"}), 400
+
+    # Allowlist item_type
+    if item_type not in ("concept", "fact"):
+        item_type = "concept"
+
+    # Enforce maximum memory size
+    if len(memory) >= MAX_MEMORY_ITEMS:
+        return jsonify({"error": f"Memory is full (max {MAX_MEMORY_ITEMS} items). Please delete some items first."}), 400
+
+    # Check for duplicate concept
+    if any(m["concept"].lower() == concept.lower() for m in memory):
+        return jsonify({"error": f"Concept '{concept}' already exists in memory"}), 400
+
     memory.append({"concept": concept, "explanation": explanation, "type": item_type})
     save_memory(memory)
-    return jsonify({"message": f"Learned new {item_type} '{concept}'"}), 200
+    return jsonify({"message": f"Learned: {concept}"}), 200
 
 @app.route('/ask', methods=['POST'])
 def ask():
     data = request.json
-    question = data.get("question")
+    if not data:
+        return jsonify({"error": "Invalid JSON"}), 400
+
+    question = data.get("question", "").strip()
     if not question:
-        return jsonify({"error": "Missing question"}), 400
+        return jsonify({"error": "Question is required"}), 400
+
+    if not isinstance(question, str) or len(question) > MAX_QUESTION_LENGTH:
+        return jsonify({"error": f"Question exceeds maximum length of {MAX_QUESTION_LENGTH} characters"}), 400
 
     prompt = build_prompt(question)
-
     try:
         response = client.chat.completions.create(
-            model="gpt-3.5-turbo",
+            model="gpt-4o-mini",
             messages=[{"role": "user", "content": prompt}],
-            max_tokens=200,
-            temperature=0.3  # Lower temperature for more consistent cautious behavior
+            max_tokens=500,
+            temperature=0.3
         )
         answer = response.choices[0].message.content.strip()
-        return jsonify({"answer": answer}), 200
+        return jsonify({"answer": answer})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
 @app.route('/memory', methods=['GET'])
 def get_memory():
-    return jsonify({"memory": memory}), 200
-
-@app.route('/delete', methods=['POST'])
-def delete_item():
-    global memory
-    data = request.json
-    concept = data.get("concept")
-    
-    if not concept:
-        return jsonify({"error": "Missing concept name"}), 400
-    
-    # Find and remove the item
-    for i, item in enumerate(memory):
-        if item["concept"].lower() == concept.lower():
-            deleted_item = memory.pop(i)
-            save_memory(memory)
-            item_type = deleted_item.get("type", "concept")
-            return jsonify({"success": True, "message": f"Deleted {item_type} '{deleted_item['concept']}'"}), 200
-    
-    return jsonify({"error": f"Item '{concept}' not found"}), 404
+    return jsonify({"memory": memory})
 
 @app.route('/clear', methods=['POST'])
+@require_admin_token
 def clear_memory():
     global memory
     memory = []
     save_memory(memory)
     return jsonify({"message": "Memory cleared successfully"}), 200
 
+@app.route('/delete', methods=['POST'])
+@require_admin_token
+def delete_item():
+    global memory
+    data = request.json
+    if not data:
+        return jsonify({"error": "Invalid JSON"}), 400
+
+    concept = data.get("concept")
+    if not concept or not isinstance(concept, str):
+        return jsonify({"error": "concept is required"}), 400
+
+    original_len = len(memory)
+    memory = [m for m in memory if m["concept"] != concept]
+
+    if len(memory) == original_len:
+        return jsonify({"success": False, "error": "Concept not found"}), 404
+
+    save_memory(memory)
+    return jsonify({"success": True, "message": f"Deleted: {concept}"}), 200
+
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0')
+    debug_mode = os.getenv("FLASK_DEBUG", "false").lower() == "true"
+    app.run(debug=debug_mode, host='0.0.0.0', port=int(os.getenv("PORT", 5000)))
